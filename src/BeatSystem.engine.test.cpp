@@ -156,6 +156,11 @@ namespace
             ++aborts;
         }
 
+        void StartCooldownAt(const PluginThread::Token&, double gameHours) override
+        {
+            cooldownStartedAt = gameHours;
+        }
+
         // Re-arm a registration that survived an earlier leaf, so every leaf
         // sees a beat that answers for it and counters at zero.
         void Adopt(int owningCase, bool available)
@@ -168,6 +173,7 @@ namespace
             finishOnTick = false;
             lastParameters.clear();
             lastTickedState = BeatState::NOT_RUNNING;
+            cooldownStartedAt = 0.0;
         }
 
         std::atomic<int> starts{0};
@@ -176,6 +182,7 @@ namespace
         std::atomic<bool> finishOnTick{false};
         std::string lastParameters;
         BeatState lastTickedState = BeatState::NOT_RUNNING;
+        double cooldownStartedAt = 0.0; // 0 = never started
 
     private:
         std::string name_;
@@ -269,6 +276,21 @@ namespace
         RunningEvalDispatch(const RunningEvalDispatch&) = delete;
         RunningEvalDispatch& operator=(const RunningEvalDispatch&) = delete;
     };
+
+    // One pass of the start-of-play poll, `ms` after the previous one.
+    void PollStartOfPlay(std::uint32_t ms)
+    {
+        PluginThread::detail::JobDispatcher::Invoke(
+            [&](const PluginThread::Token& pt) { BeatSystem::PollStartOfPlay(pt, ms); });
+    }
+
+    // Polls a second apart, `seconds` of them.
+    void PollStartOfPlayFor(int seconds)
+    {
+        for (int i = 0; i < seconds; ++i) {
+            PollStartOfPlay(1000);
+        }
+    }
 
     std::string SelectedBeat()
     {
@@ -758,7 +780,7 @@ TEST_CASE("BeatSystem carries the running beat across a save", "[BeatSystem][eng
         engine.cosave.readable = engine.cosave.written;
         engine.cosave.readCursor = 0;
         BeatSystem::OnRevert();
-        BeatSystem::OnLoad(FakeInterface(), 1, 0);
+        BeatSystem::OnLoad(FakeInterface(), 2, 0);
 
         SECTION("should still know which beat is out there")
         {
@@ -963,6 +985,171 @@ TEST_CASE("BeatSystem hands a sender beat the memory the Director chose", "[Beat
         {
             REQUIRE(beat->starts.load() == 1);
             REQUIRE(beat->lastParameters.find("Alik'r") == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("BeatSystem holds every beat until a new game's player takes control", "[BeatSystem][engine]")
+{
+    // A tester's report: a new game, and inside three minutes a gang of
+    // witches on top of the bandits at the first camp out of Helgen. Nothing
+    // has happened yet that a beat could be about, so a new game holds every
+    // beat until the player has the character, then starts each one's own
+    // cooldown from that hour. The hold is invisible in the game except as
+    // the absence of that ambush, so these cases pin when it lets go.
+    EngineMock engine;
+    const ConfiguredSettings settings{kSettings};
+    g_activeCase = 10;
+    BeatSystem::OnRevert();
+    DecisionLog::Clear();
+    REQUIRE(NarrativeEngine::SkyrimNetAPI::Initialize());
+    FakeLLM().Reset();
+    Say(FakeLLM().promptResponse, Answer("fake_start_of_play"));
+    auto* beat = RegisterBeat("fake_start_of_play");
+    engine.calendar.hoursPassed = 30.5f;
+    BeatSystem::OnNewGame();
+
+    // The hold is process-wide; the next case must not inherit it.
+    struct Released
+    {
+        ~Released()
+        {
+            BeatSystem::OnRevert();
+        }
+    } released;
+
+    SECTION("when the game has just begun")
+    {
+        SECTION("should consider no beat at all")
+        {
+            REQUIRE(BeatSystem::IsAwaitingStartOfPlay());
+            REQUIRE(Consider(SettledSnapshot(), PlainRecord()));
+            REQUIRE(beat->starts.load() == 0);
+        }
+    }
+
+    SECTION("when the opening scene has taken the player's controls")
+    {
+        engine.controls.movementEnabled = false;
+        PollStartOfPlayFor(60);
+
+        SECTION("should keep holding")
+        {
+            REQUIRE(BeatSystem::IsAwaitingStartOfPlay());
+            REQUIRE(beat->cooldownStartedAt == 0.0);
+        }
+    }
+
+    SECTION("when the player has had control only a moment")
+    {
+        // A fresh game's flags read enabled until the opening scene's script
+        // turns them off, so a moment of control proves nothing.
+        PollStartOfPlayFor(3);
+
+        SECTION("should keep holding")
+        {
+            REQUIRE(BeatSystem::IsAwaitingStartOfPlay());
+            REQUIRE(beat->cooldownStartedAt == 0.0);
+        }
+    }
+
+    SECTION("when the player has held control long enough")
+    {
+        PollStartOfPlayFor(6);
+
+        SECTION("should let go")
+        {
+            REQUIRE_FALSE(BeatSystem::IsAwaitingStartOfPlay());
+        }
+
+        SECTION("should start every beat's cooldown at that hour")
+        {
+            REQUIRE(beat->cooldownStartedAt == 30.5);
+        }
+
+        SECTION("should consider beats again")
+        {
+            REQUIRE(Consider(SettledSnapshot(), PlainRecord()));
+            REQUIRE(beat->starts.load() == 1);
+        }
+    }
+
+    SECTION("when control is taken away partway through the hold")
+    {
+        PollStartOfPlayFor(3);
+        engine.controls.movementEnabled = false;
+        PollStartOfPlay(1000);
+        engine.controls.movementEnabled = true;
+        PollStartOfPlayFor(3);
+
+        SECTION("should start the hold over")
+        {
+            REQUIRE(BeatSystem::IsAwaitingStartOfPlay());
+        }
+    }
+
+    SECTION("when the game is paused with the player in control")
+    {
+        // Character creation pauses the game. Time spent in it is not time
+        // spent playing.
+        engine.ui.gameIsPaused = true;
+        PollStartOfPlayFor(60);
+
+        SECTION("should not count the paused time")
+        {
+            REQUIRE(BeatSystem::IsAwaitingStartOfPlay());
+        }
+
+        SECTION("should count on from where it stopped once unpaused")
+        {
+            engine.ui.gameIsPaused = false;
+            PollStartOfPlayFor(6);
+            REQUIRE_FALSE(BeatSystem::IsAwaitingStartOfPlay());
+        }
+    }
+
+    SECTION("when the calendar reads nothing yet")
+    {
+        // A zero stamp means "never fired", which would be no cooldown at all.
+        engine.calendar.hoursPassed = 0.0f;
+        PollStartOfPlayFor(10);
+
+        SECTION("should keep holding rather than stamp nothing")
+        {
+            REQUIRE(BeatSystem::IsAwaitingStartOfPlay());
+            REQUIRE(beat->cooldownStartedAt == 0.0);
+        }
+    }
+
+    SECTION("when the game is saved before the player takes control")
+    {
+        BeatSystem::OnSave(FakeInterface());
+        engine.cosave.readable = engine.cosave.written;
+        engine.cosave.readCursor = 0;
+        BeatSystem::OnRevert();
+
+        SECTION("should still be holding when that save is loaded")
+        {
+            BeatSystem::OnLoad(FakeInterface(), 2, 0);
+            REQUIRE(BeatSystem::IsAwaitingStartOfPlay());
+        }
+
+        SECTION("should not hold a save written before the hold existed")
+        {
+            BeatSystem::OnLoad(FakeInterface(), 1, 0);
+            REQUIRE_FALSE(BeatSystem::IsAwaitingStartOfPlay());
+        }
+    }
+
+    SECTION("when a save is loaded instead")
+    {
+        BeatSystem::OnRevert();
+
+        SECTION("should not hold at all")
+        {
+            REQUIRE_FALSE(BeatSystem::IsAwaitingStartOfPlay());
+            PollStartOfPlayFor(10);
+            REQUIRE(beat->cooldownStartedAt == 0.0);
         }
     }
 }

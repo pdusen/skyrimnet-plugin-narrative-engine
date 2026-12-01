@@ -78,6 +78,25 @@ namespace NarrativeEngine::BeatSystem
         std::deque<RecentlyFired> g_recentlyFired;
         constexpr std::size_t kRecentlyFiredCap = 32;
 
+        // ----- Start-of-play hold ----------------------------------------
+        //
+        // Armed by OnNewGame, persisted, released by PollStartOfPlay. The
+        // two counters below are reset from the message handler while the
+        // master poll is running, hence atomics rather than poll-locals.
+        std::atomic<bool> g_awaitingStartOfPlay{false};
+
+        // Unpaused play the player has held movement control for. Held
+        // rather than first-seen because the engine's control flags start
+        // out all-enabled: a fresh game can read as "in control" for a
+        // moment before the opening scene's script disables them.
+        std::atomic<std::uint32_t> g_controlHeldMs{0};
+        constexpr std::uint32_t kStartOfPlayHoldMs = 5000;
+
+        // Last movement reading, so every change while armed is logged
+        // once: -1 none yet, else 0 / 1. Those lines are the record of
+        // what each start mod does with the player's controls.
+        std::atomic<int> g_lastMovementReading{-1};
+
         // ----- Worker thread lifecycle ------------------------------------
         //
         // g_worker is the master poll thread. Every intervalMs it wakes,
@@ -178,8 +197,10 @@ namespace NarrativeEngine::BeatSystem
             }
         }
 
-        void RunOneTick(const PluginThread::Token& /*pt*/, std::uint32_t intervalMs)
+        void RunOneTick(const PluginThread::Token& pt, std::uint32_t intervalMs)
         {
+            PollStartOfPlay(pt, intervalMs);
+
             const TickMode mode = ComputeTickMode();
 
             // Snapshot & mutate top-level state under the mutex.
@@ -412,6 +433,65 @@ namespace NarrativeEngine::BeatSystem
         return info;
     }
 
+    void OnNewGame()
+    {
+        g_controlHeldMs.store(0, std::memory_order_relaxed);
+        g_lastMovementReading.store(-1, std::memory_order_relaxed);
+        g_awaitingStartOfPlay.store(true, std::memory_order_release);
+        logger::info("BeatSystem: new game; no beat fires until the player takes control");
+    }
+
+    bool IsAwaitingStartOfPlay()
+    {
+        return g_awaitingStartOfPlay.load(std::memory_order_acquire);
+    }
+
+    void PollStartOfPlay(const PluginThread::Token& pt, std::uint32_t elapsedMs)
+    {
+        if (!g_awaitingStartOfPlay.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        const bool movement = EngineUtils::IsPlayerMovementEnabled();
+        const int reading = movement ? 1 : 0;
+        if (g_lastMovementReading.exchange(reading, std::memory_order_relaxed) != reading) {
+            logger::info("BeatSystem: start of play: player movement controls {}", movement ? "enabled" : "disabled");
+        }
+        if (!movement) {
+            g_controlHeldMs.store(0, std::memory_order_relaxed);
+            return;
+        }
+        // A menu or a load screen freezes the hold rather than breaking
+        // it. Character creation pauses the game, and opening it is not
+        // losing control of the character.
+        if (EngineUtils::IsGamePaused()) {
+            return;
+        }
+        const std::uint32_t held = g_controlHeldMs.load(std::memory_order_relaxed);
+        if (held < kStartOfPlayHoldMs) {
+            g_controlHeldMs.store(held + elapsedMs, std::memory_order_relaxed);
+            return;
+        }
+
+        // A zero stamp reads as "never fired", which is no cooldown at
+        // all, so wait for a calendar rather than stamp nothing.
+        const double now = EngineUtils::GetCurrentGameHours();
+        if (now <= 0.0) {
+            return;
+        }
+        for (const auto& entry : BeatRegistry::All()) {
+            entry.beat->StartCooldownAt(pt, now);
+        }
+        {
+            std::scoped_lock lock(g_stateMutex);
+            g_globalCooldownMs = 0;
+        }
+        g_awaitingStartOfPlay.store(false, std::memory_order_release);
+        logger::info("BeatSystem: start of play: the player took control at {:.2f} game hours; every beat's "
+                     "cooldown starts now",
+                     now);
+    }
+
     // ---------------------------------------------------------------
     // Cosave layer
     // ---------------------------------------------------------------
@@ -424,14 +504,18 @@ namespace NarrativeEngine::BeatSystem
     //   u8    runningBeatCurrentState (BeatState)
     //   double runningBeatStartedAt (Unix-epoch seconds)
     //
+    // Version 2 appends:
+    //   u8    awaitingStartOfPlay  (the start-of-play hold is armed)
+    //
     // The name and per-beat-state fields are meaningful only when
     // topLevelState == BEAT_RUNNING. They're always written to keep the
     // record layout fixed regardless of state, which simplifies the
-    // parser.
+    // parser. A version 1 record loads with the hold released: those
+    // saves predate it, and every one of them is past the start of play.
 
     namespace
     {
-        constexpr std::uint32_t kRecordVersion = 1;
+        constexpr std::uint32_t kRecordVersion = 2;
 
         void WriteString(SKSE::SerializationInterface* intfc, const std::string& s)
         {
@@ -483,13 +567,15 @@ namespace NarrativeEngine::BeatSystem
         intfc->WriteRecordData(cooldownCopy);
         intfc->WriteRecordData(beatStateByte);
         intfc->WriteRecordData(startedCopy);
+        const std::uint8_t awaitingByte = g_awaitingStartOfPlay.load(std::memory_order_acquire) ? 1 : 0;
+        intfc->WriteRecordData(awaitingByte);
     }
 
     void OnLoad(SKSE::SerializationInterface* intfc, std::uint32_t version, std::uint32_t length)
     {
         if (!intfc)
             return;
-        if (version != kRecordVersion) {
+        if (version < 1 || version > kRecordVersion) {
             logger::warn("BeatSystem::OnLoad: unknown version {} (length={}); "
                          "resetting to NO_BEAT_RUNNING",
                          version,
@@ -529,6 +615,12 @@ namespace NarrativeEngine::BeatSystem
             OnRevert();
             return;
         }
+        std::uint8_t awaitingByte = 0;
+        if (version >= 2 && intfc->ReadRecordData(awaitingByte) != sizeof(awaitingByte)) {
+            logger::error("BeatSystem::OnLoad: short read on awaitingStartOfPlay");
+            OnRevert();
+            return;
+        }
 
         auto topStateLoaded = static_cast<TopLevelState>(topStateByte);
         auto beatStateLoaded = static_cast<BeatState>(beatStateByte);
@@ -552,12 +644,18 @@ namespace NarrativeEngine::BeatSystem
             g_runningBeatCurrentState = beatStateLoaded;
             g_runningBeatStartedAt = startedLoaded;
         }
+        // The hold restarts rather than resumes: a few seconds of control
+        // that were never saved are cheap to hold again.
+        g_controlHeldMs.store(0, std::memory_order_relaxed);
+        g_lastMovementReading.store(-1, std::memory_order_relaxed);
+        g_awaitingStartOfPlay.store(awaitingByte != 0, std::memory_order_release);
         logger::info("BeatSystem::OnLoad: restored state={} beat='{}' "
-                     "cooldown={:.1f}s beat_state={}",
+                     "cooldown={:.1f}s beat_state={} awaiting_start_of_play={}",
                      TopLevelStateName(topStateLoaded),
                      g_runningBeatName,
                      cooldownLoaded / 1000.0,
-                     static_cast<int>(beatStateLoaded));
+                     static_cast<int>(beatStateLoaded),
+                     awaitingByte != 0);
     }
 
     void OnRevert()
@@ -570,6 +668,9 @@ namespace NarrativeEngine::BeatSystem
             g_runningBeatStartedAt = 0.0;
             g_runningBeatCurrentState = BeatState::NOT_RUNNING;
         }
+        g_awaitingStartOfPlay.store(false, std::memory_order_release);
+        g_controlHeldMs.store(0, std::memory_order_relaxed);
+        g_lastMovementReading.store(-1, std::memory_order_relaxed);
         // Separate acquire rather than a nested lock — the two mutexes
         // are never held together anywhere else, and this is the only
         // place that would establish an order between them.
@@ -700,6 +801,8 @@ namespace NarrativeEngine::BeatSystem
         // situation changed during the round trip.
         const char* CheckGlobalBeatPreconditions(const BeatContext& ctx)
         {
+            if (g_awaitingStartOfPlay.load(std::memory_order_acquire))
+                return "awaitingStartOfPlay";
             if (ctx.playerInCombat)
                 return "playerInCombat";
             if (ctx.playerInDialogue)

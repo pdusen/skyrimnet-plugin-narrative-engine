@@ -132,6 +132,14 @@ namespace NarrativeEngine::Testing
             std::vector<std::string> isMenuOpenQueries;
         } ui;
 
+        // The engine's enabled-controls flags. Only movement is modelled:
+        // when it is on every flag reads enabled, and when it is off none do.
+        struct ControlsState
+        {
+            bool present = true;
+            bool movementEnabled = true;
+        } controls;
+
         struct PlayerState
         {
             bool present = true;

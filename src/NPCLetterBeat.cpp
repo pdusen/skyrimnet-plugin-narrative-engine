@@ -555,26 +555,13 @@ namespace NarrativeEngine
             return blocked("WICourier quest not resolved");
         }
 
-        const int cooldownHours = Settings::Get().letterBeatCooldownGameHours;
-        if (cooldownHours > 0) {
-            double lastDispatch = 0.0;
-            {
-                std::scoped_lock lock(g_cooldownMutex);
-                lastDispatch = g_lastDispatchGameHours;
+        if (const auto remaining = RemainingCooldownGameHours(); remaining > 0.0) {
+            if (debug) {
+                logger::debug("NPCLetterBeat::IsAvailable: blocked (per-beat cooldown: {:.2f}h remaining of {}h)",
+                              remaining,
+                              Settings::Get().letterBeatCooldownGameHours);
             }
-            if (lastDispatch > 0.0) {
-                const double nowHours = EngineUtils::GetCurrentGameHours();
-                const double elapsed = nowHours - lastDispatch;
-                if (elapsed < static_cast<double>(cooldownHours)) {
-                    if (debug) {
-                        logger::debug("NPCLetterBeat::IsAvailable: blocked (per-beat "
-                                      "cooldown: elapsed={:.2f}h < cooldown={}h)",
-                                      elapsed,
-                                      cooldownHours);
-                    }
-                    return false;
-                }
-            }
+            return false;
         }
 
         if (ctx.player) {
@@ -613,19 +600,16 @@ namespace NarrativeEngine
 
     double NPCLetterBeat::RemainingCooldownGameHours() const
     {
-        const int cooldownHours = Settings::Get().letterBeatCooldownGameHours;
-        if (cooldownHours <= 0)
-            return 0.0;
-        double lastDispatch = 0.0;
-        {
-            std::scoped_lock lock(g_cooldownMutex);
-            lastDispatch = g_lastDispatchGameHours;
-        }
-        if (lastDispatch <= 0.0)
-            return 0.0;
-        const double elapsed = EngineUtils::GetCurrentGameHours() - lastDispatch;
-        const double remaining = static_cast<double>(cooldownHours) - elapsed;
-        return remaining > 0.0 ? remaining : 0.0;
+        const double now = EngineUtils::GetCurrentGameHours();
+        std::scoped_lock lock(g_cooldownMutex);
+        return BeatUtils::RemainingCooldownGameHours(
+            g_lastDispatchGameHours, now, Settings::Get().letterBeatCooldownGameHours);
+    }
+
+    void NPCLetterBeat::StartCooldownAt(const PluginThread::Token& /*pt*/, double gameHours)
+    {
+        std::scoped_lock lock(g_cooldownMutex);
+        g_lastDispatchGameHours = gameHours;
     }
 
     void NPCLetterBeat::OnStart(const BeatContext& /*ctx*/, const nlohmann::json& parameters)

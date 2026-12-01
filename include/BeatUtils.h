@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -69,4 +70,27 @@ namespace NarrativeEngine::BeatUtils
         E phase_;
         std::string failureReason_;
     };
+
+    // Game hours left on a per-beat cooldown of `cooldownHours` stamped at
+    // `stamp`, read at `nowHours`. Zero when the cooldown is switched off,
+    // was never stamped (a zero stamp), or has run out.
+    //
+    // A stamp later than the clock means the calendar was moved back past
+    // it: a console edit, or a mod that rewinds time. Left alone, the beat
+    // would stay blocked until the calendar caught up again, which can be
+    // months. The stamp is moved to now instead, so the cooldown runs once
+    // from here and a bad stamp never costs more than one cooldown. That is
+    // why `stamp` is taken by reference; the caller holds the lock that
+    // guards it. A zero clock (no calendar yet) moves nothing.
+    inline double RemainingCooldownGameHours(double& stamp, double nowHours, int cooldownHours)
+    {
+        if (cooldownHours <= 0 || stamp <= 0.0) {
+            return 0.0;
+        }
+        if (nowHours > 0.0 && stamp > nowHours) {
+            stamp = nowHours;
+        }
+        const double cooldown = static_cast<double>(cooldownHours);
+        return std::clamp(cooldown - (nowHours - stamp), 0.0, cooldown);
+    }
 } // namespace NarrativeEngine::BeatUtils

@@ -53,6 +53,17 @@ namespace NarrativeEngine::EngineUtils
         return IsPlayerInDialogue();
     }
 
+    bool IsPlayerMovementEnabled()
+    {
+        auto* controls = RE::ControlMap::GetSingleton();
+        return controls != nullptr && controls->IsMovementControlsEnabled();
+    }
+
+    bool IsPlayerMovementEnabled(const MainThread::Token&)
+    {
+        return IsPlayerMovementEnabled();
+    }
+
     bool IsGhostRecord(const RE::TESNPC* npc, const LanguageTable::Table& table)
     {
         if (npc == nullptr) {

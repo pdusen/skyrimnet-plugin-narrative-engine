@@ -53,6 +53,15 @@ namespace NarrativeEngine::EngineUtils
     bool IsPlayerInDialogue();
     bool IsPlayerInDialogue(const MainThread::Token&);
 
+    // Whether the player can move their character: the movement bit of
+    // the engine's enabled-controls flags, which Game.DisablePlayerControls
+    // clears for intro scenes and cutscenes. Looking stays enabled through
+    // most of those, so movement is the bit that says the player has the
+    // character. Same off-thread guarantee as the gates above: a stable
+    // singleton pointer and an aligned 32-bit flag word.
+    bool IsPlayerMovementEnabled();
+    bool IsPlayerMovementEnabled(const MainThread::Token&);
+
     // Whether a base record is a ghost. Ghosts take part in no beat and
     // no simulation: several carry the display name of somebody still
     // alive, and none of them can do what a scheme, a rumor, a letter or

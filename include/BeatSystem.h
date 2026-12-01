@@ -132,8 +132,8 @@ namespace NarrativeEngine::BeatSystem
 
     // Debug / dashboard entry point for force-dispatching a specific
     // beat. Bypasses every ConsiderBeat gate except the single-flight
-    // lock and the global preconditions (combat / dialogue / scripted
-    // scene / DND cell). Still runs the beat-select LLM against a
+    // lock and the global preconditions (start-of-play hold / combat /
+    // dialogue / scripted scene / DND cell). Still runs the beat-select LLM against a
     // one-element candidate list so parameter validation flows through
     // the same code path as the normal dispatch.
     //
@@ -154,6 +154,27 @@ namespace NarrativeEngine::BeatSystem
     // Already-persisted memories and already-spoken narrations are
     // NOT rolled back — abort stops the in-progress beat only.
     bool AbortRunningBeat(const MainThread::Token& mt);
+
+    // Start-of-play hold. A new game should not open with a beat: the
+    // player is still setting up, and nothing has happened yet that a
+    // visit, a letter or an ambush could be about. So OnNewGame arms a
+    // hold that refuses every beat, and PollStartOfPlay releases it once
+    // the player has taken direct control of their character -- the
+    // movement controls enabled, held through a few seconds of unpaused
+    // play. On release every registered beat's own per-beat cooldown
+    // starts at that game hour, so each waits out its full cooldown
+    // (24 game hours by default) before it can fire, and the global
+    // active-play cooldown restarts from zero.
+    //
+    // The hold is persisted in the 'NBSY' record, so a save made before
+    // the player took control loads still armed. Loading never arms it.
+    //
+    // OnNewGame runs in the kNewGame handler, after OnRevert.
+    // PollStartOfPlay runs on the master poll every cycle and is a no-op
+    // unless armed; `elapsedMs` is the time since the previous poll.
+    void OnNewGame();
+    bool IsAwaitingStartOfPlay();
+    void PollStartOfPlay(const PluginThread::Token& pt, std::uint32_t elapsedMs);
 
     // Co-save handlers — implementations land in Step 5.
     void OnSave(SKSE::SerializationInterface* intfc);

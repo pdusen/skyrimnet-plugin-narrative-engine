@@ -75,6 +75,7 @@ namespace NarrativeEngine
         void OnStart(const BeatContext& ctx, const nlohmann::json& parameters) override;
         TickResult Tick(const PluginThread::Token& pt, TickMode mode, BeatState state) override;
         double RemainingCooldownGameHours() const override;
+        void StartCooldownAt(const PluginThread::Token& pt, double gameHours) override;
         void Abort(const MainThread::Token& mt) override;
     };
 

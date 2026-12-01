@@ -426,6 +426,23 @@ bool RE::UI::IsMenuOpen(const std::string_view& a_menuName)
 }
 
 // ---------------------------------------------------------------------------
+// RE::ControlMap
+// ---------------------------------------------------------------------------
+
+RE::ControlMap* RE::ControlMap::GetSingleton()
+{
+    auto* mock = EngineMock::Current();
+    if (!mock || !mock->controls.present)
+        return nullptr;
+    // The Is*ControlsEnabled accessors are inline reads of one flag word, so
+    // the word is written into the storage on every fetch.
+    auto* map = NarrativeEngine::Testing::OpaqueSingleton<RE::ControlMap>();
+    map->GetRuntimeData().enabledControls =
+        mock->controls.movementEnabled ? RE::UserEvents::USER_EVENT_FLAG::kAll : RE::UserEvents::USER_EVENT_FLAG::kNone;
+    return map;
+}
+
+// ---------------------------------------------------------------------------
 // RE::PlayerCharacter / RE::Actor
 // ---------------------------------------------------------------------------
 

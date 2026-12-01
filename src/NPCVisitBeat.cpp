@@ -2632,21 +2632,16 @@ namespace NarrativeEngine
 
     double NPCVisitBeat::RemainingCooldownGameHours() const
     {
-        const int cooldownHours = Settings::Get().visitBeatCooldownGameHours;
-        if (cooldownHours <= 0) {
-            return 0.0;
-        }
-        double last = 0.0;
-        {
-            std::scoped_lock lock(g_cooldownMutex);
-            last = g_lastVisitGameHours;
-        }
-        if (last <= 0.0) {
-            return 0.0;
-        }
-        const double elapsed = EngineUtils::GetCurrentGameHours() - last;
-        const double remaining = static_cast<double>(cooldownHours) - elapsed;
-        return remaining > 0.0 ? remaining : 0.0;
+        const double now = EngineUtils::GetCurrentGameHours();
+        std::scoped_lock lock(g_cooldownMutex);
+        return BeatUtils::RemainingCooldownGameHours(
+            g_lastVisitGameHours, now, Settings::Get().visitBeatCooldownGameHours);
+    }
+
+    void NPCVisitBeat::StartCooldownAt(const PluginThread::Token& /*pt*/, double gameHours)
+    {
+        std::scoped_lock lock(g_cooldownMutex);
+        g_lastVisitGameHours = gameHours;
     }
 
     void NPCVisitBeat::OnStart(const BeatContext& /*ctx*/, const nlohmann::json& parameters)

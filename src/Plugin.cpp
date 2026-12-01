@@ -364,6 +364,9 @@ namespace NarrativeEngine
                 NPCLetterBeat_Persistence::OnRevert();
                 NPCVisitBeat_Persistence::OnRevert();
                 AmbushBeat_Persistence::OnRevert();
+                // After every beat's OnRevert: the hold's release stamps
+                // their cooldowns, and nothing may clear those afterwards.
+                BeatSystem::OnNewGame();
                 VisitState::OnRevert();
                 GossipDispatch::CancelAll();
                 GossipSim::OnRevert();

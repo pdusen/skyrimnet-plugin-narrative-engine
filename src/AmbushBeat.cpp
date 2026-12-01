@@ -3,6 +3,7 @@
 #include <AmbushAttackerGroups.h>
 #include <AmbushSpawnPoints.h>
 #include <BeatRegistry.h>
+#include <BeatUtils.h>
 #include <DebugNotify.h>
 #include <EditorIds.h>
 #include <EngineUtils.h>
@@ -1251,21 +1252,16 @@ namespace NarrativeEngine
 
     double AmbushBeat::RemainingCooldownGameHours() const
     {
-        const auto& cfg = Settings::Get();
-        if (cfg.ambushPerBeatCooldownGameHours <= 0) {
-            return 0.0;
-        }
-        double last = 0.0;
-        {
-            std::scoped_lock lock(g_cooldownMutex);
-            last = g_lastCompletionGameHours;
-        }
-        if (last <= 0.0) {
-            return 0.0;
-        }
-        const double elapsed = EngineUtils::GetCurrentGameHours() - last;
-        const double remaining = static_cast<double>(cfg.ambushPerBeatCooldownGameHours) - elapsed;
-        return remaining > 0.0 ? remaining : 0.0;
+        const double now = EngineUtils::GetCurrentGameHours();
+        std::scoped_lock lock(g_cooldownMutex);
+        return BeatUtils::RemainingCooldownGameHours(
+            g_lastCompletionGameHours, now, Settings::Get().ambushPerBeatCooldownGameHours);
+    }
+
+    void AmbushBeat::StartCooldownAt(const PluginThread::Token& /*pt*/, double gameHours)
+    {
+        std::scoped_lock lock(g_cooldownMutex);
+        g_lastCompletionGameHours = gameHours;
     }
 
     bool AmbushBeat::IsAvailable(const BeatContext& ctx) const

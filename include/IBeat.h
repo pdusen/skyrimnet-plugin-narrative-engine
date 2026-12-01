@@ -177,6 +177,14 @@ namespace NarrativeEngine
             return 0.0;
         }
 
+        // Start this beat's own per-beat cooldown at `gameHours`, exactly
+        // as though the beat had just fired then. BeatSystem calls it on
+        // every registered beat when a new game's player first takes
+        // control, so nothing fires in the opening day of a playthrough.
+        // Beats with no per-beat cooldown inherit the default no-op.
+        // Plugin thread; touches only the beat's own guarded stamp.
+        virtual void StartCooldownAt(const PluginThread::Token& /*pt*/, double /*gameHours*/) {}
+
         // Force this beat to terminal cleanup immediately. Must
         // synchronously unwind installed world-side effects (quest
         // stages, alias fills, faction promotions, spawned refs, event
